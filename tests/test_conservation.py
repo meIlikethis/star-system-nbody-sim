@@ -1,33 +1,81 @@
-import sys
-from pathlib import Path
+"""
+tests/test_simulation_physics.py
+Rigorous unit tests for the core simulation logic:
+1. Momentum / Force symmetry (Newton's 3rd Law)
+2. Symplectic mechanical energy conservation via Velocity-Verlet
+3. Orbital period and radius stability on a two-body Kepler problem
+"""
 
-# Add project root directory to sys.path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import math
+import numpy as np
 
 from src.models.body import Body
+from src.physics.constants import EARTH_MASS, G
+from src.physics.energy import compute_total_energy
 from src.physics.gravity import compute_accelerations
 from src.physics.integrators import step_velocity_verlet
 
-# Re-initialize bodies
-sun = Body("Sun", mass=1.0, position=[0, 0, 0], velocity=[0, 0, 0])
-earth = Body("Earth", mass=3.00273e-6, position=[1.0, 0, 0], velocity=[0, 2*3.1415926535, 0])
-bodies = [sun, earth]
 
-# Initial acceleration
-compute_accelerations(bodies)
+def test_pairwise_force_symmetry():
+    """Verify Newton's Third Law: total acceleration weighted by mass must sum to zero."""
+    sun = Body("Sun", 1.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+    earth = Body("Earth", EARTH_MASS, [1.0, 0.0, 0.0], [0.0, 2.0 * np.pi, 0.0])
+    bodies = [sun, earth]
 
-dt = 0.001       # time step in years (~8.76 hours)
-steps = 1000     # 1000 * 0.001 = 1.0 year (one full orbit)
+    compute_accelerations(bodies)
 
-for _ in range(steps):
-    step_velocity_verlet(bodies, dt)
+    # Net system force F_net = m1*a1 + m2*a2 should be zero vector
+    total_net_force = sun.mass * sun.acceleration + earth.mass * earth.acceleration
+    np.testing.assert_allclose(
+        total_net_force,
+        np.zeros(3),
+        atol=1e-12,
+        err_msg="Net gravitational force on isolated two-body system is non-zero.",
+    )
 
-print(f"Earth position after 1 year: {earth.position}")
-print(f"Earth velocity after 1 year: {earth.velocity}")
 
-sun = Body("Sun", mass=1.0, position=[0, 0, 0], velocity=[0, 0, 0])
-earth = Body("Earth", mass=3.00273e-6, position=[1.0, 0, 0], velocity=[0, 2*3.14159, 0])
+def test_two_body_energy_conservation():
+    """Verify Velocity-Verlet bounds relative energy drift |dE / E0| < 1e-4 over 10 full orbits."""
+    sun = Body("Sun", 1.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+    earth = Body("Earth", EARTH_MASS, [1.0, 0.0, 0.0], [0.0, 2.0 * np.pi, 0.0])
+    bodies = [sun, earth]
 
-compute_accelerations([sun, earth])
-print(f"Earth acceleration vector: {earth.acceleration}")
-# Expected output: close to [-39.478, 0., 0.] AU/yr^2
+    compute_accelerations(bodies)
+    e_initial, _, _ = compute_total_energy(bodies)
+
+    dt = 0.001  # ~8.76 hours
+    total_steps = 10000  # 10 full orbital years
+
+    for _ in range(total_steps):
+        step_velocity_verlet(bodies, dt)
+
+    e_final, _, _ = compute_total_energy(bodies)
+    relative_drift = abs((e_final - e_initial) / e_initial)
+
+    # Symplectic integrators oscillate around true energy without unbounded drift
+    assert relative_drift < 1e-4, (
+        f"Relative energy drift {relative_drift:.4e} exceeded tolerance 1e-4."
+    )
+
+
+def test_keplerian_closure():
+    """Verify that after exactly 1.0 year, the Earth returns to (1.0, 0.0, 0.0) within small error."""
+    sun = Body("Sun", 1.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+    earth = Body("Earth", EARTH_MASS, [1.0, 0.0, 0.0], [0.0, 2.0 * np.pi, 0.0])
+    bodies = [sun, earth]
+
+    compute_accelerations(bodies)
+
+    dt = 0.0005
+    steps = int(1.0 / dt)  # Exactly 1 full orbit
+
+    for _ in range(steps):
+        step_velocity_verlet(bodies, dt)
+
+    # Position check: Earth should be back at x ~ 1.0, y ~ 0.0
+    assert math.isclose(earth.position[0], 1.0, abs_tol=1e-3), (
+        f"Earth X position {earth.position[0]:.4f} drifted away from 1.0 AU."
+    )
+    assert math.isclose(earth.position[1], 0.0, abs_tol=1e-3), (
+        f"Earth Y position {earth.position[1]:.4f} drifted away from 0.0 AU."
+    )
