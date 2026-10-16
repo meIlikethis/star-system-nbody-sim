@@ -2,29 +2,28 @@ from src.physics.gravity import compute_accelerations
 import numpy as np
 from src.physics.constants import G
 
-def step_velocity_verlet(bodies, dt):
-    """
-    Advances the system forward by one time step dt using Velocity-Verlet.
-    
-    1. Update positions: r(t + dt) = r(t) + v(t)*dt + 0.5*a(t)*dt^2
-    2. Compute new accelerations: a(t + dt)
-    3. Update velocities: v(t + dt) = v(t) + 0.5*(a(t) + a(t + dt))*dt
-    """
-    # Half-step velocity and full-step position
-    for b in bodies:
-        b.position += b.velocity * dt + 0.5 * b.acceleration * (dt ** 2)
+def step_velocity_verlet(
+    positions: np.ndarray,
+    velocities: np.ndarray,
+    masses: np.ndarray,
+    dt: float,
+    G: float = G,
+    softening: float = 1e-4,
+) -> tuple[np.ndarray, np.ndarray]:
+    # 1. Half-step velocity update using current accelerations
+    acc_start = compute_accelerations(positions, masses, G=G, softening=softening)
+    vel_half = velocities + 0.5 * dt * acc_start
 
-    # Store old accelerations
-    old_accelerations = [b.acceleration.copy() for b in bodies]
+    # 2. Full-step position update
+    new_positions = positions + dt * vel_half
 
-    # Calculate new accelerations at updated positions
-    compute_accelerations(bodies)
+    # 3. Acceleration evaluation at new positions
+    acc_end = compute_accelerations(new_positions, masses, G=G, softening=softening)
 
-    # Complete the velocity update using average acceleration
-    for i, b in enumerate(bodies):
-        b.velocity += 0.5 * (old_accelerations[i] + b.acceleration) * dt
+    # 4. Final half-step velocity update
+    new_velocities = vel_half + 0.5 * dt * acc_end
 
-
+    return new_positions, new_velocities
 # Gravitational constant in astronomical units: AU^3 / (M_sun * yr^2)
 G_DEFAULT = 4.0 * np.pi**2
 
