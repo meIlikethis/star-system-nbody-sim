@@ -29,10 +29,6 @@ def compute_potential_energy(
 
 def compute_total_energy(*args, G: float = DEFAULT_G, softening: float = 0.0) -> float:
     """Computes total energy (KE + PE).
-
-    Accepts either:
-      1. Single argument: a list/collection of Body objects (each having .mass, .position, .velocity)
-      2. Multiple arguments: compute_total_energy(positions, velocities, masses, [G], [softening])
     """
     if len(args) == 1:
         # Object-based input: list of Body instances
@@ -56,3 +52,49 @@ def compute_total_energy(*args, G: float = DEFAULT_G, softening: float = 0.0) ->
     ke = compute_kinetic_energy(velocities, masses)
     pe = compute_potential_energy(positions, masses, G=G, softening=softening)
     return ke + pe
+
+
+def state_to_orbital_elements(
+    r_vec: np.ndarray,
+    v_vec: np.ndarray,
+    m_star: float,
+    m_planet: float,
+    G: float = 4.0 * np.pi**2,
+) -> tuple[float, float]:
+    """Converts 3D position and velocity vectors into semi-major axis (a) and eccentricity (e).
+
+    Parameters
+    ----------
+    r_vec : np.ndarray
+        Position vector relative to host star, shape (3,).
+    v_vec : np.ndarray
+        Velocity vector relative to host star, shape (3,).
+    m_star, m_planet : float
+        Masses in Solar Masses.
+    G : float
+        Gravitational constant.
+
+    Returns
+    -------
+    tuple[float, float]
+        (a in AU, e dimensionless)
+    """
+    mu = G * (m_star + m_planet)
+    r = np.linalg.norm(r_vec)
+    v_sq = np.dot(v_vec, v_vec)
+
+    # Specific orbital energy
+    epsilon = 0.5 * v_sq - (mu / r)
+
+    # Semi-major axis
+    a = -mu / (2.0 * epsilon)
+
+    # Specific relative angular momentum: h = r x v
+    h_vec = np.cross(r_vec, v_vec)
+    h_sq = np.dot(h_vec, h_vec)
+
+    # Eccentricity: e = sqrt(1 + (2 * epsilon * h^2) / mu^2)
+    ecc_arg = 1.0 + (2.0 * epsilon * h_sq) / (mu**2)
+    e = np.sqrt(max(0.0, ecc_arg))
+
+    return float(a), float(e)
