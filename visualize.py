@@ -1,105 +1,262 @@
+import sqlite3
 import sys
 from pathlib import Path
-from fastapi.params import Body
-import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.animation import FuncAnimation
 
-# Ensure root directory is on the import path
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.animation import FuncAnimation
+from matplotlib.widgets import Slider
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from src.data.exoplanet_api import build_system
-from src.physics.gravity import compute_accelerations
-from src.physics.integrators import step_velocity_verlet
-from src.physics import constants
 from src.models.body import Body
-# Fetch live TRAPPIST-1 data from NASA
+from src.physics import constants
+from src.physics.energy import state_to_orbital_elements
+from src.physics.integrators import step_velocity_verlet
+
 print("Fetching real TRAPPIST-1 data from NASA Exoplanet Archive...")
 bodies = build_system("TRAPPIST-1")
 
+# Circular speed around TRAPPIST-1 at 0.13 AU, tilted 12 deg into Z for 3D testing
+r_earth = 0.13
+v_earth = np.sqrt(constants.G * bodies[0].mass / r_earth)
+earth_tilt = np.radians(12.0)
 
 earth = Body(
     name="Earth (Injected)",
     mass=constants.EARTH_MASS,
-    position=[0.13, 0.0, 0.0],
-    velocity=[0.0, constants.V_CIRCULAR, 0.0]
+    position=[r_earth, 0.0, 0.0],
+    velocity=[0.0, v_earth * np.cos(earth_tilt), v_earth * np.sin(earth_tilt)],
 )
 bodies.append(earth)
 
+# Convert Body objects to NumPy arrays for fast stepping
+names = [b.name for b in bodies]
+masses = np.array([b.mass for b in bodies], dtype=np.float64)
+positions = np.array([b.position for b in bodies], dtype=np.float64)
+velocities = np.array([b.velocity for b in bodies], dtype=np.float64)
 
-compute_accelerations(bodies)
+# Add slight observed 3D tilts to TRAPPIST-1 planets if API left z flat at 0
+small_tilts_deg = [0.0, 0.27, -0.22, 0.10, -0.21, 0.26, -0.26, 0.19]
+for i in range(1, min(8, len(bodies))):
+    if positions[i, 2] == 0.0 and velocities[i, 2] == 0.0:
+        ang = np.radians(small_tilts_deg[i])
+        vy = velocities[i, 1]
+        velocities[i, 1] = vy * np.cos(ang)
+        velocities[i, 2] = vy * np.sin(ang)
 
-# Simulation parameters for a compact system
-dt = 1e-5           # ~5.2 minutes per step
-sub_steps = 10      # steps advanced per frame
-total_time = 0.0    # tracked in years
-trail_length = 150  # position trail
+# Keep center of mass stationary at (0, 0, 0)
+total_mass = np.sum(masses)
+positions -= np.sum(positions * masses[:, None], axis=0) / total_mass
+velocities -= np.sum(velocities * masses[:, None], axis=0) / total_mass
 
 
-fig, ax = plt.subplots(figsize=(8, 8))
+def save_run_to_db(system_name, dt_val, total_steps, planet_e_scale, snapshot_rows):
+    conn = sqlite3.connect("simulations.db")
+    cur = conn.cursor()
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS runs (
+            run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            system_name TEXT,
+            dt REAL,
+            total_steps INTEGER,
+            planet_e_scale REAL
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER,
+            time_yr REAL,
+            planet_name TEXT,
+            semi_major_axis REAL,
+            eccentricity REAL
+        )
+    """)
+
+    cur.execute(
+        "INSERT INTO runs (system_name, dt, total_steps, planet_e_scale) VALUES (?, ?, ?, ?)",
+        (system_name, dt_val, total_steps, planet_e_scale),
+    )
+    run_id = cur.lastrowid
+
+    rows_with_id = [(run_id, *row) for row in snapshot_rows]
+    cur.executemany(
+        "INSERT INTO snapshots (run_id, time_yr, planet_name, semi_major_axis, eccentricity) VALUES (?, ?, ?, ?, ?)",
+        rows_with_id,
+    )
+
+    conn.commit()
+    conn.close()
+    print(f"Saved {len(rows_with_id)} rows to simulations.db (run_id={run_id})")
+
+
+# Simulation settings
+dt = 1e-5               # ~5.2 minutes per step
+sub_steps = 10          # steps per frame (0 = pause, negative = rewind)
+total_time = 0.0
+max_logged_time = 0.0   # prevents duplicate DB rows when rewinding
+step_count = 0
+trail_length = 150
+snapshot_rows = []
+
+fig = plt.figure(figsize=(9, 8.5))
+fig.subplots_adjust(bottom=0.16, top=0.96)  # Leave room at bottom for sliders
+ax = fig.add_subplot(projection="3d")
 fig.patch.set_facecolor("#0b0c10")
 ax.set_facecolor("#0b0c10")
 
-# TRAPPIST-1 is incredibly compact; the outer planet 'h' is at ~0.06 AU
-ax.set_xlim(-0.2, 0.2)
-ax.set_ylim(-0.8, 0.8)
-ax.set_aspect("equal")
-ax.grid(True, linestyle="--", alpha=0.15, color="#ffffff")
+# Hide 3D grid lines and background box walls
+ax.grid(False)
+for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+    axis.pane.fill = False
+    axis.pane.set_edgecolor("none")
+# ax.set_axis_off()  # Uncomment this line if you also want to hide X/Y/Z axis bars
+
+limit = 0.16
+ax.set_xlim(-limit, limit)
+ax.set_ylim(-limit, limit)
+ax.set_zlim(-limit, limit)
+ax.set_box_aspect((1, 1, 1))
 ax.set_xlabel("X (AU)", color="#c5c6c7")
 ax.set_ylabel("Y (AU)", color="#c5c6c7")
+ax.set_zlabel("Z (AU)", color="#c5c6c7")
 ax.tick_params(colors="#c5c6c7")
 
-# Dynamic arrays for N-bodies
-scatters = []
+body_dots = []
 orbit_lines = []
-trails_x = [[] for _ in bodies]
-trails_y = [[] for _ in bodies]
+trails_x = [[] for _ in range(len(masses))]
+trails_y = [[] for _ in range(len(masses))]
+trails_z = [[] for _ in range(len(masses))]
 
-# Color palette for the star and 7 planets
-colors = ["#fdb813", "#45a29e", "#66fcf1", "#c5c6c7", "#ff7b25", "#d64161", "#b5e7a0", "#86af49", "#00d2ff"]
+colors = [
+    "#fdb813", "#45a29e", "#66fcf1", "#c5c6c7",
+    "#ff7b25", "#d64161", "#b5e7a0", "#86af49", "#00d2ff"
+]
 
-for i, b in enumerate(bodies):
+for i, name in enumerate(names):
     c = colors[i % len(colors)]
-    size = 150 if i == 0 else 30  
-    scatter = ax.scatter([b.position[0]], [b.position[1]], color=c, s=size, label=b.name, zorder=5)
-    scatters.append(scatter)
-    
-    line, = ax.plot([], [], color=c, linewidth=1.2, alpha=0.6)
+    msize = 11 if i == 0 else 5
+
+    (dot,) = ax.plot(
+        [positions[i, 0]], [positions[i, 1]], [positions[i, 2]],
+        marker="o", markersize=msize, linestyle="None", color=c, label=name, zorder=5
+    )
+    body_dots.append(dot)
+
+    (line,) = ax.plot([], [], [], color=c, linewidth=1.2, alpha=0.6)
     orbit_lines.append(line)
 
-ax.legend(loc="upper right", facecolor="#1f2833", edgecolor="#45a29e", labelcolor="#ffffff", fontsize=8)
+ax.legend(
+    loc="upper right", facecolor="#1f2833",
+    edgecolor="#45a29e", labelcolor="#ffffff", fontsize=8
+)
 
-
-data_text = ax.text(
+data_text = ax.text2D(
     0.02, 0.98, "", transform=ax.transAxes, verticalalignment="top",
     fontfamily="monospace", fontsize=10, color="#66fcf1",
     bbox=dict(boxstyle="round,pad=0.5", facecolor="#1f2833", edgecolor="#45a29e", alpha=0.85)
 )
 
-# Animation update function
+# Sliders for playback speed and physics time step (dt)
+ax_speed = fig.add_axes([0.23, 0.08, 0.60, 0.025], facecolor="#1f2833")
+ax_dt = fig.add_axes([0.23, 0.035, 0.60, 0.025], facecolor="#1f2833")
+
+speed_slider = Slider(
+    ax=ax_speed,
+    label="Speed (steps/frame) ",
+    valmin=-50,
+    valmax=100,
+    valinit=sub_steps,
+    valstep=1,
+    valfmt="%d",
+    color="#45a29e",
+)
+
+# Keep dt <= 1.5e-4 yr so inner planet b keeps ~27+ steps per orbit
+dt_slider = Slider(
+    ax=ax_dt,
+    label="Time Step (dt) ",
+    valmin=1e-6,
+    valmax=1.5e-4,
+    valinit=dt,
+    valfmt="%.1e yr",
+    color="#45a29e",
+)
+
+for s in (speed_slider, dt_slider):
+    s.label.set_color("#c5c6c7")
+    s.valtext.set_color("#66fcf1")
+
+
+def on_speed_change(val):
+    global sub_steps
+    sub_steps = int(val)
+
+
+def on_dt_change(val):
+    global dt
+    dt = float(val)
+
+
+speed_slider.on_changed(on_speed_change)
+dt_slider.on_changed(on_dt_change)
+
+
 def update(frame):
-    global total_time
-    
-    for _ in range(sub_steps):
-        step_velocity_verlet(bodies, dt)
-        total_time += dt
+    global positions, velocities, total_time, max_logged_time, step_count
 
-    # Update visual positions for all bodies
-    for i, b in enumerate(bodies):
-        x, y = b.position[0], b.position[1]
-        scatters[i].set_offsets([[x, y]])
-        
-        trails_x[i].append(x)
-        trails_y[i].append(y)
-        if len(trails_x[i]) > trail_length:
-            trails_x[i].pop(0)
-            trails_y[i].pop(0)
-            
-        orbit_lines[i].set_data(trails_x[i], trails_y[i])
+    if sub_steps != 0:
+        direction = 1.0 if sub_steps > 0 else -1.0
+        step_dt = direction * dt
 
-    data_text.set_text(f"TRAPPIST-1 System\nTime: {total_time:6.4f} yr ({total_time * 365.25:5.1f} d)")
-    return *scatters, *orbit_lines, data_text
+        for _ in range(abs(sub_steps)):
+            positions, velocities = step_velocity_verlet(
+                positions, velocities, masses=masses, dt=step_dt, G=constants.G
+            )
+            total_time += step_dt
+            step_count += 1
 
-# Launch visualizer
-ani = FuncAnimation(fig, update, frames=None, interval=20, blit=True)
+            if direction > 0 and total_time > max_logged_time:
+                max_logged_time = total_time
+                if step_count % 100 == 0:
+                    for p_idx in range(1, len(masses)):
+                        r_rel = positions[p_idx] - positions[0]
+                        v_rel = velocities[p_idx] - velocities[0]
+                        a_val, e_val = state_to_orbital_elements(
+                            r_rel, v_rel, masses[0], masses[p_idx], G=constants.G
+                        )
+                        snapshot_rows.append((total_time, names[p_idx], a_val, e_val))
+
+        for i in range(len(masses)):
+            x, y, z = positions[i, 0], positions[i, 1], positions[i, 2]
+            body_dots[i].set_data_3d([x], [y], [z])
+
+            trails_x[i].append(x)
+            trails_y[i].append(y)
+            trails_z[i].append(z)
+            if len(trails_x[i]) > trail_length:
+                trails_x[i].pop(0)
+                trails_y[i].pop(0)
+                trails_z[i].pop(0)
+
+            orbit_lines[i].set_data_3d(trails_x[i], trails_y[i], trails_z[i])
+
+    state_label = "PAUSED" if sub_steps == 0 else ("REWIND" if sub_steps < 0 else "RUNNING")
+    data_text.set_text(
+        f"TRAPPIST-1 System ({state_label})\n"
+        f"Time: {total_time:6.4f} yr ({total_time * 365.25:5.1f} d)\n"
+        f"Step: {dt:.1e} yr | Speed: {sub_steps:+d}x"
+    )
+    return *body_dots, *orbit_lines, data_text
+
+
+ani = FuncAnimation(fig, update, frames=None, interval=20, blit=False, cache_frame_data=False)
 plt.show()
+
+if snapshot_rows:
+    save_run_to_db("TRAPPIST-1 + Injected Earth", dt, step_count, 1.0, snapshot_rows)

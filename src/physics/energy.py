@@ -9,14 +9,13 @@ from src.physics.constants import G as DEFAULT_G
 
 
 def compute_kinetic_energy(velocities, masses) -> float:
-    """Computes total kinetic energy: KE = 0.5 * sum(m * v^2)."""
     return float(0.5 * np.sum(masses * np.sum(velocities**2, axis=-1)))
 
 
 def compute_potential_energy(
     positions, masses, G: float = DEFAULT_G, softening: float = 0.0
 ) -> float:
-    """Computes total gravitational potential energy: PE = -G * sum(m_i * m_j / r_ij)."""
+
     displacement = positions[np.newaxis, :, :] - positions[:, np.newaxis, :]
     distances = np.sqrt(np.sum(displacement**2, axis=-1) + softening**2)
 
@@ -28,8 +27,7 @@ def compute_potential_energy(
 
 
 def compute_total_energy(*args, G: float = DEFAULT_G, softening: float = 0.0) -> float:
-    """Computes total energy (KE + PE).
-    """
+    # Compute total energy for either a list of Body objects or raw arrays of positions, velocities, and masses.
     if len(args) == 1:
         # Object-based input: list of Body instances
         bodies = args[0]
@@ -61,24 +59,23 @@ def state_to_orbital_elements(
     m_planet: float,
     G: float = 4.0 * np.pi**2,
 ) -> tuple[float, float]:
-    """Converts 3D position and velocity vectors into semi-major axis (a) and eccentricity (e).
+    # Converts 3D position and velocity vectors into semi-major axis (a) and eccentricity (e).
 
-    Parameters
-    ----------
-    r_vec : np.ndarray
-        Position vector relative to host star, shape (3,).
-    v_vec : np.ndarray
-        Velocity vector relative to host star, shape (3,).
-    m_star, m_planet : float
-        Masses in Solar Masses.
-    G : float
-        Gravitational constant.
+    # Parameters
+    # ----------
+    # r_vec : np.ndarray
+    #     Position vector relative to host star, shape (3,).
+    # v_vec : np.ndarray
+    #     Velocity vector relative to host star, shape (3,).
+    # m_star, m_planet : float
+    #     Masses in Solar Masses.
+    # G : float
+    #     Gravitational constant.
 
-    Returns
-    -------
-    tuple[float, float]
-        (a in AU, e dimensionless)
-    """
+    # Returns
+    # -------
+    # tuple[float, float]
+    #     (a in AU, e dimensionless)
     mu = G * (m_star + m_planet)
     r = np.linalg.norm(r_vec)
     v_sq = np.dot(v_vec, v_vec)
