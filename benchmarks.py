@@ -1,6 +1,6 @@
 from pathlib import Path
 import sys
-
+import sqlite3
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -70,6 +70,59 @@ def run_benchmark(orbits: int = 80, dt: float = 0.002):
     # Saves to star-system-nbody-sim/figure1_drift.png
     plt.savefig("figure1_drift.png", dpi=300)
     print("Done! Plot saved as figure1_drift.png in your project folder.")
+
+def plot_run_from_db(run_id: int, filename: str = "figure2_trappist_stability.png"):
+    conn = sqlite3.connect("simulations.db")
+    cur = conn.cursor()
+
+    cur.execute(
+        "SELECT system_name, planet_e_scale FROM runs WHERE run_id = ?",
+        (run_id,),
+    )
+    row = cur.fetchone()
+    if not row:
+        print(f"No run found with run_id={run_id}")
+        conn.close()
+        return
+    sys_name, e_scale = row
+
+    cur.execute(
+        "SELECT DISTINCT planet_name FROM snapshots WHERE run_id = ?",
+        (run_id,),
+    )
+    planets = [r[0] for r in cur.fetchall()]
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 7), sharex=True)
+
+    for p_name in planets:
+        cur.execute(
+            """
+            SELECT time_yr, semi_major_axis, eccentricity
+            FROM snapshots
+            WHERE run_id = ? AND planet_name = ?
+            ORDER BY time_yr ASC
+            """,
+            (run_id, p_name),
+        )
+        data = np.array(cur.fetchall(), dtype=np.float64)
+        if len(data) > 0:
+            ax1.plot(data[:, 0], data[:, 1], label=p_name, lw=1.2)
+            ax2.plot(data[:, 0], data[:, 2], label=p_name, lw=1.2)
+
+    conn.close()
+
+    ax1.set_ylabel("Average Distance a (AU)")
+    ax1.set_title(f"{sys_name} Orbit Stability (Planet e Mass = {e_scale}x)")
+    ax1.grid(True, ls="--", alpha=0.4)
+    ax1.legend(loc="upper right", ncol=4, fontsize=8)
+
+    ax2.set_ylabel("Orbit Stretch (Eccentricity e)")
+    ax2.set_xlabel("Time (Years)")
+    ax2.grid(True, ls="--", alpha=0.4)
+
+    plt.tight_layout()
+    plt.savefig(filename, dpi=300)
+    print(f"Saved stability plot to {filename}")
 
 
 run_benchmark(orbits=80, dt=0.002)

@@ -22,6 +22,12 @@ bodies = build_system("TRAPPIST-1")
 r_earth = 0.13
 v_earth = np.sqrt(constants.G * bodies[0].mass / r_earth)
 earth_tilt = np.radians(12.0)
+planet_e_scale = 1.0
+
+for b in bodies:
+    if b.name.endswith("e"):
+        b.mass *= planet_e_scale
+        print(f"Scaled {b.name} mass by {planet_e_scale}x")
 
 earth = Body(
     name="Earth (Injected)",
@@ -103,6 +109,7 @@ max_logged_time = 0.0   # prevents duplicate DB rows when rewinding
 step_count = 0
 trail_length = 150
 snapshot_rows = []
+
 
 fig = plt.figure(figsize=(9, 8.5))
 fig.subplots_adjust(bottom=0.16, top=0.96)  # Leave room at bottom for sliders
@@ -221,16 +228,16 @@ def update(frame):
             total_time += step_dt
             step_count += 1
 
-            if direction > 0 and total_time > max_logged_time:
-                max_logged_time = total_time
-                if step_count % 100 == 0:
-                    for p_idx in range(1, len(masses)):
-                        r_rel = positions[p_idx] - positions[0]
-                        v_rel = velocities[p_idx] - velocities[0]
-                        a_val, e_val = state_to_orbital_elements(
-                            r_rel, v_rel, masses[0], masses[p_idx], G=constants.G
-                        )
-                        snapshot_rows.append((total_time, names[p_idx], a_val, e_val))
+        # Save once every 0.01 simulated years (~3.65 days)
+        if direction > 0 and (total_time - max_logged_time) >= 0.01:
+            max_logged_time = total_time
+            for p_idx in range(1, len(masses)):
+                r_rel = positions[p_idx] - positions[0]
+                v_rel = velocities[p_idx] - velocities[0]
+                a_val, e_val = state_to_orbital_elements(
+                    r_rel, v_rel, masses[0], masses[p_idx], G=constants.G
+                )
+                snapshot_rows.append((total_time, names[p_idx], a_val, e_val))
 
         for i in range(len(masses)):
             x, y, z = positions[i, 0], positions[i, 1], positions[i, 2]
@@ -259,4 +266,4 @@ ani = FuncAnimation(fig, update, frames=None, interval=20, blit=False, cache_fra
 plt.show()
 
 if snapshot_rows:
-    save_run_to_db("TRAPPIST-1 + Injected Earth", dt, step_count, 1.0, snapshot_rows)
+    save_run_to_db("TRAPPIST-1 + Injected Earth", dt, step_count, planet_e_scale, snapshot_rows)

@@ -60,22 +60,6 @@ def state_to_orbital_elements(
     G: float = 4.0 * np.pi**2,
 ) -> tuple[float, float]:
     # Converts 3D position and velocity vectors into semi-major axis (a) and eccentricity (e).
-
-    # Parameters
-    # ----------
-    # r_vec : np.ndarray
-    #     Position vector relative to host star, shape (3,).
-    # v_vec : np.ndarray
-    #     Velocity vector relative to host star, shape (3,).
-    # m_star, m_planet : float
-    #     Masses in Solar Masses.
-    # G : float
-    #     Gravitational constant.
-
-    # Returns
-    # -------
-    # tuple[float, float]
-    #     (a in AU, e dimensionless)
     mu = G * (m_star + m_planet)
     r = np.linalg.norm(r_vec)
     v_sq = np.dot(v_vec, v_vec)
