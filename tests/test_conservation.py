@@ -12,7 +12,7 @@ import numpy as np
 from src.models.body import Body
 from src.physics.constants import EARTH_MASS, G
 from src.physics.energy import compute_total_energy
-from src.physics.gravity import compute_accelerations
+from src.physics.acceleration import compute_accelerations
 from src.physics.integrators import step_velocity_verlet
 
 
@@ -22,10 +22,14 @@ def test_pairwise_force_symmetry():
     earth = Body("Earth", EARTH_MASS, [1.0, 0.0, 0.0], [0.0, 2.0 * np.pi, 0.0])
     bodies = [sun, earth]
 
-    compute_accelerations(bodies)
+    positions = np.array([b.position for b in bodies], dtype=np.float64)
+    masses = np.array([b.mass for b in bodies], dtype=np.float64)
+    velocities = np.array([b.velocity for b in bodies], dtype=np.float64)
+
+    accelerations = compute_accelerations(positions, masses, G)
 
     # Net system force F_net = m1*a1 + m2*a2 should be zero vector
-    total_net_force = sun.mass * sun.acceleration + earth.mass * earth.acceleration
+    total_net_force = masses[0] * accelerations[0] + masses[1] * accelerations[1]
     np.testing.assert_allclose(
         total_net_force,
         np.zeros(3),
@@ -39,9 +43,10 @@ def test_two_body_energy_conservation():
     sun = Body("Sun", 1.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
     earth = Body("Earth", EARTH_MASS, [1.0, 0.0, 0.0], [0.0, 2.0 * np.pi, 0.0])
     bodies = [sun, earth]
-
-    compute_accelerations(bodies)
-    e_initial, _, _ = compute_total_energy(bodies)
+    positions = np.array([b.position for b in bodies], dtype=np.float64)
+    masses = np.array([b.mass for b in bodies], dtype=np.float64)
+    velocities = np.array([b.velocity for b in bodies], dtype=np.float64)
+    e_initial = compute_total_energy(positions, velocities, masses)
 
     dt = 0.001  # ~8.76 hours
     total_steps = 10000  # 10 full orbital years
@@ -49,7 +54,7 @@ def test_two_body_energy_conservation():
     for _ in range(total_steps):
         step_velocity_verlet(bodies, dt)
 
-    e_final, _, _ = compute_total_energy(bodies)
+    e_final = compute_total_energy(positions, velocities, masses)
     relative_drift = abs((e_final - e_initial) / e_initial)
 
     # Symplectic integrators oscillate around true energy without unbounded drift
@@ -64,7 +69,11 @@ def test_keplerian_closure():
     earth = Body("Earth", EARTH_MASS, [1.0, 0.0, 0.0], [0.0, 2.0 * np.pi, 0.0])
     bodies = [sun, earth]
 
-    compute_accelerations(bodies)
+    positions = np.array([b.position for b in bodies], dtype=np.float64)
+    masses = np.array([b.mass for b in bodies], dtype=np.float64)
+    velocities = np.array([b.velocity for b in bodies], dtype=np.float64)
+
+    accelerations = compute_accelerations(positions, masses, G)
 
     dt = 0.0005
     steps = int(1.0 / dt)  # Exactly 1 full orbit

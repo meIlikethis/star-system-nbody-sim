@@ -104,25 +104,23 @@ def save_run_to_db(system_name, dt_val, total_steps, planet_e_scale, snapshot_ro
 # Simulation settings
 dt = 1e-5               # ~5.2 minutes per step
 sub_steps = 10          # steps per frame (0 = pause, negative = rewind)
+prev_v_mult = 1.0       # tracks physical orbital speed multiplier
 total_time = 0.0
 max_logged_time = 0.0   # prevents duplicate DB rows when rewinding
 step_count = 0
 trail_length = 150
 snapshot_rows = []
 
-
-fig = plt.figure(figsize=(9, 8.5))
-fig.subplots_adjust(bottom=0.16, top=0.96)  # Leave room at bottom for sliders
+fig = plt.figure(figsize=(9, 8.8))
+fig.subplots_adjust(bottom=0.20, top=0.96)  # Leave room at bottom for 3 sliders
 ax = fig.add_subplot(projection="3d")
 fig.patch.set_facecolor("#0b0c10")
 ax.set_facecolor("#0b0c10")
 
-# Hide 3D grid lines and background box walls
 ax.grid(False)
 for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
     axis.pane.fill = False
     axis.pane.set_edgecolor("none")
-# ax.set_axis_off()  # Uncomment this line if you also want to hide X/Y/Z axis bars
 
 limit = 0.16
 ax.set_xlim(-limit, limit)
@@ -169,33 +167,27 @@ data_text = ax.text2D(
     bbox=dict(boxstyle="round,pad=0.5", facecolor="#1f2833", edgecolor="#45a29e", alpha=0.85)
 )
 
-# Sliders for playback speed and physics time step (dt)
-ax_speed = fig.add_axes([0.23, 0.08, 0.60, 0.025], facecolor="#1f2833")
-ax_dt = fig.add_axes([0.23, 0.035, 0.60, 0.025], facecolor="#1f2833")
+# Sliders: Playback speed, Time step (dt), and Physical Orbital Speed Multiplier
+ax_speed = fig.add_axes([0.26, 0.11, 0.58, 0.022], facecolor="#1f2833")
+ax_dt = fig.add_axes([0.26, 0.065, 0.58, 0.022], facecolor="#1f2833")
+ax_vmult = fig.add_axes([0.26, 0.02, 0.58, 0.022], facecolor="#1f2833")
 
 speed_slider = Slider(
-    ax=ax_speed,
-    label="Speed (steps/frame) ",
-    valmin=-50,
-    valmax=100,
-    valinit=sub_steps,
-    valstep=1,
-    valfmt="%d",
-    color="#45a29e",
+    ax=ax_speed, label="Playback (steps/frame) ",
+    valmin=-50, valmax=100, valinit=sub_steps, valstep=1, valfmt="%d", color="#45a29e",
 )
 
-# Keep dt <= 1.5e-4 yr so inner planet b keeps ~27+ steps per orbit
 dt_slider = Slider(
-    ax=ax_dt,
-    label="Time Step (dt) ",
-    valmin=1e-6,
-    valmax=1.5e-4,
-    valinit=dt,
-    valfmt="%.1e yr",
-    color="#45a29e",
+    ax=ax_dt, label="Time Step (dt) ",
+    valmin=1e-6, valmax=1.5e-4, valinit=dt, valfmt="%.1e yr", color="#45a29e",
 )
 
-for s in (speed_slider, dt_slider):
+v_slider = Slider(
+    ax=ax_vmult, label="Orbital Speed Multiplier ",
+    valmin=0.50, valmax=1.50, valinit=1.00, valfmt="%.2fx", color="#ff7b25",
+)
+
+for s in (speed_slider, dt_slider, v_slider):
     s.label.set_color("#c5c6c7")
     s.valtext.set_color("#66fcf1")
 
@@ -210,8 +202,21 @@ def on_dt_change(val):
     dt = float(val)
 
 
+def on_v_change(val):
+    global velocities, prev_v_mult
+    new_mult = float(val)
+    if prev_v_mult > 0:
+        ratio = new_mult / prev_v_mult
+        star_vel = velocities[0].copy()
+        velocities[1:] = star_vel + (velocities[1:] - star_vel) * ratio
+        # Re-zero Center-of-Mass momentum so the star system stays centered
+        velocities -= np.sum(velocities * masses[:, None], axis=0) / total_mass
+        prev_v_mult = new_mult
+
+
 speed_slider.on_changed(on_speed_change)
 dt_slider.on_changed(on_dt_change)
+v_slider.on_changed(on_v_change)
 
 
 def update(frame):
@@ -228,7 +233,6 @@ def update(frame):
             total_time += step_dt
             step_count += 1
 
-        # Save once every 0.01 simulated years (~3.65 days)
         if direction > 0 and (total_time - max_logged_time) >= 0.01:
             max_logged_time = total_time
             for p_idx in range(1, len(masses)):
@@ -257,7 +261,7 @@ def update(frame):
     data_text.set_text(
         f"TRAPPIST-1 System ({state_label})\n"
         f"Time: {total_time:6.4f} yr ({total_time * 365.25:5.1f} d)\n"
-        f"Step: {dt:.1e} yr | Speed: {sub_steps:+d}x"
+        f"Step: {dt:.1e} yr | Playback: {sub_steps:+d}x | Orbit v: {prev_v_mult:.2f}x"
     )
     return *body_dots, *orbit_lines, data_text
 

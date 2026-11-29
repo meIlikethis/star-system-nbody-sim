@@ -1,13 +1,12 @@
 import numpy as np
-from src.physics.integrators import compute_accelerations, rk4_step
+from src.physics.integrators import rk4_step
+from src.physics.constants import G
+from src.physics.energy import compute_total_energy
+from src.models.body import Body
+from src.physics.acceleration import compute_accelerations
 
 
-def compute_total_energy(
-    positions: np.ndarray,
-    velocities: np.ndarray,
-    masses: np.ndarray,
-    G: float = 4.0 * np.pi**2,
-) -> float:
+def compute_total_energy( positions: np.ndarray, velocities: np.ndarray, masses: np.ndarray, G: float = 4.0 * np.pi**2, ) -> float:
     """Computes total orbital energy (Kinetic + Potential)."""
     # Kinetic energy: 0.5 * m * v^2
     ke = 0.5 * np.sum(masses * np.sum(velocities**2, axis=-1))
