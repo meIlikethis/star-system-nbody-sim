@@ -1,1 +1,0 @@
-# star-system-nbody-sim
